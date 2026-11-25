@@ -2,6 +2,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { apply } from './plugin.js';
 
+const SILENCE_LINE = 'Text written outside `send` tool calls is never published to the channel;'
+  + ' it only lands in your transcript. To stay silent, simply do not call `send`.';
+
 function setup(options = {}) {
   let type, page, panel;
   let toolsHandler;
@@ -133,25 +136,26 @@ test('registers Devin and preserves imported model and instructions', () => {
   assert.equal(s.type.importShared({ runtime: 'devin', model: 'swe-2-high' }).model, 'swe-2-high');
   assert.equal(s.type.adopt({ instructions: 'custom' }, s.type.defaults().config).instructions, 'custom');
 });
-test('handles fragmented ACP, passes MCP, posts final text and closes resources', async () => {
+test('handles fragmented ACP, passes MCP, never posts text-only output and closes resources', async () => {
   let spawned;
   const s = setup({ spawned: opts => spawned = opts });
   const d = s.delivery();
   await s.type.run(d);
   await d.held[0];
-  assert.deepEqual(s.replies, [{ agent: 'Agent', text: 'OK' }]);
+  assert.deepEqual(s.replies, []);
   assert.equal(spawned.env.DEVIN_PERMISSION_MODE, 'auto');
   assert.deepEqual(spawned.args, ['--model', 'test-model']);
   assert.equal(s.requests.find(m => m.method === 'session/new').params.mcpServers[0].type, 'http');
-  assert.equal(s.requests.find(m => m.method === 'session/prompt').params.prompt[0].text, 'SYSTEM\n\nTURN');
+  assert.equal(s.requests.find(m => m.method === 'session/prompt').params.prompt[0].text,
+    `SYSTEM\n\n${SILENCE_LINE}\n\nTURN`);
   assert.equal(s.stats().closed, 1);
   assert.ok(s.stats().killed >= 1);
 });
-test('successful Buzz send suppresses duplicate fallback; failed send does not', async () => {
+test('Buzz send results never fall back to posting the turn text', async () => {
   const s = setup({ post: true }); const d = s.delivery();
   await s.type.run(d); await d.held[0]; assert.equal(s.replies.length, 0);
   const f = setup({ post: true, toolError: true }); const fd = f.delivery();
-  await f.type.run(fd); await fd.held[0]; assert.equal(f.replies.length, 1);
+  await f.type.run(fd); await fd.held[0]; assert.equal(f.replies.length, 0);
 });
 test('unadmitted and protected deliveries never start a process', async () => {
   const s = setup(); const d = s.delivery(); d.noConversation = true; await s.type.run(d);
@@ -186,15 +190,17 @@ test('Stop interrupts a pending prompt and permits a later turn', async () => {
   assert.equal(outcome.stopped, true);
   assert.equal(s.stats().closed, 1);
   options.wait = false; const d2 = s.delivery();
-  await s.type.run(d2); await d2.held[0]; assert.equal(s.replies.length, 1);
+  await s.type.run(d2); await d2.held[0]; assert.equal(s.replies.length, 0);
 });
-test('reply tracking resets between turns of the same harness', async () => {
+test('each turn runs its own session without cross-turn posting', async () => {
   const options = { post: true }; const s = setup(options);
   const d1 = s.delivery('one');
   await s.type.run(d1); await d1.held[0]; options.post = false;
   const d2 = s.delivery('two');
   await s.type.run(d2); await d2.held[0];
-  assert.deepEqual(s.replies, [{ agent: 'two', text: 'OK' }]);
+  assert.deepEqual(s.replies, []);
+  assert.equal(s.requests.filter(m => m.method === 'session/prompt'
+    && m.params.prompt[0].text !== '/session-stats').length, 2);
 });
 test('permission is only granted by explicit UI action; unload cancels pending work', async () => {
   let started; const ready = new Promise(r => started = r);
@@ -312,7 +318,7 @@ test('a different conversation spawns its own turn in parallel', async () => {
     s.processes[i].receive({ jsonrpc: '2.0', id: prompt.id, result: { stopReason: 'end_turn' } });
     await del.held[0];
   }
-  assert.equal(s.replies.length, 2);
+  assert.equal(s.replies.length, 0);
 });
 
 test('steer mode injects the delivery into the running session without a new process', async () => {
@@ -335,7 +341,7 @@ test('steer mode injects the delivery into the running session without a new pro
   assert.equal(s.requests.filter(m => m.method === 'session/new').length, 1);
   s.processes[0].receive({ jsonrpc: '2.0', id: prompts[0].id, result: { stopReason: 'end_turn' } });
   await d.held[0];
-  assert.deepEqual(s.replies, [{ agent: 'Agent', text: 'OK' }]);
+  assert.deepEqual(s.replies, []);
   const turns = JSON.parse(s.storeData.get('devin.transcript.Agent'))['room/thread'];
   assert.equal(turns.length, 1);
   assert.ok(turns[0].items.some(i => i.t === 'status' && i.text.includes('adicionou')));
@@ -345,7 +351,7 @@ test('steer mode injects the delivery into the running session without a new pro
 test('steer without a turn in flight spawns and completes normally', async () => {
   const s = setup(); const d = s.delivery(); d.config.busyMode = 'steer';
   await s.type.run(d); await d.held[0];
-  assert.deepEqual(s.replies, [{ agent: 'Agent', text: 'OK' }]);
+  assert.deepEqual(s.replies, []);
 });
 
 test('stopping a joined delivery drops only its request and keeps the owner running', async () => {
@@ -405,7 +411,7 @@ test('a steer that misses the turn becomes the next turn reusing its prompt', as
   assert.equal(s.processes.length, 2);
   const second = s.processes[1].requests.find(m => m.method === 'session/prompt'
     && m.params.prompt[0].text !== '/session-stats');
-  assert.equal(second.params.prompt[0].text, 'SYSTEM\n\nJOINED TEXT');
+  assert.equal(second.params.prompt[0].text, `SYSTEM\n\n${SILENCE_LINE}\n\nJOINED TEXT`);
 });
 
 test('a steer with a diverging model waits for the next turn', async () => {

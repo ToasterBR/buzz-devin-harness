@@ -1357,7 +1357,7 @@ export function apply(ctx) {
     const forward = () => controller.abort();
     delivery.signal.addEventListener("abort", forward, { once: true });
     if (delivery.signal.aborted) forward();
-    let process, server, prompt, received = false, replied = false;
+    let process, server, prompt, received = false;
     const pending = new Map();
     const toolCalls = new Map();
     let sequence = 0, buffer = "", finalText = "", lastStep = "", outcome, failure, fatal;
@@ -1495,7 +1495,6 @@ export function apply(ctx) {
           const detail = posted ? `Postou ${String(message.params?.arguments?.text ?? "").slice(0, 80)}`.trimEnd()
             : `Chamou ${raw.replace(/^.*__/, "")}`;
           recordEffect(turn, `${delivery.agent.name} · ${detail}`, failed);
-          if (posted && response?.result && !response.result.isError && !response.error) replied = true;
         }
         return response;
       }, { sharedSession: true });
@@ -1524,7 +1523,8 @@ export function apply(ctx) {
           throw new Error("O Devin instalado não oferece o modo de permissão selecionado.");
         await request("session/set_mode", { sessionId: acpSession.sessionId, modeId });
       }
-      const system = await kit.systemPrompt(delivery, { scope: "thread", cwd, instructions: cfg.instructions, tools: true });
+      const system = await kit.systemPrompt(delivery, { scope: "thread", cwd, instructions: cfg.instructions, tools: true })
+        + "\n\nText written outside `send` tool calls is never published to the channel; it only lands in your transcript. To stay silent, simply do not call `send`.";
       // A delivery the session dropped after acknowledging it brings the
       // prompt the kit already built; a fresh one asks for it now.
       prompt = entry.promptText === undefined ? await kit.turnPrompt(delivery, conversation) : { text: entry.promptText };
@@ -1544,8 +1544,7 @@ export function apply(ctx) {
       controller.signal.throwIfAborted();
       statsDone = collectStats();
       if (result.stopReason !== "end_turn") throw new Error(`Devin encerrou o turno: ${result.stopReason || "motivo desconhecido"}`);
-      // Buzz MCP tools post replies themselves. Text-only output is a fallback.
-      if (finalText.trim() && !replied) await kit.reply(delivery.agent, conversation, finalText.trim());
+      // Buzz MCP tools post replies themselves; agent text stays in the transcript.
       await statsDone;
       outcome = "done";
     } catch (error) {
