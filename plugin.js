@@ -25,10 +25,9 @@ export function apply(ctx) {
   let disposed = false;
   let approvalId = 0;
   const emit = () => { for (const fn of listeners) fn(); };
-  // Turn ceiling for a single session/prompt: implementation work runs long,
-  // so the cap is generous; the host registration below leaves margin for
-  // setup and stats collection on top of it. Internal override only for tests.
-  const PROMPT_TIMEOUT_MS = 90 * 60 * 1000;
+  // Agent types are capped at 30 minutes by the host. Leave five minutes
+  // for setup and stats collection so the ACP prompt finishes before the host.
+  const PROMPT_TIMEOUT_MS = 25 * 60 * 1000;
   const HOST_TIMEOUT_MARGIN_MS = 5 * 60 * 1000;
   const config = (value = {}) => ({
     model: typeof value.model === "string" ? value.model : "",

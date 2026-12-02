@@ -133,7 +133,7 @@ function setup(options = {}) {
 test('registers Devin and preserves imported model and instructions', () => {
   const s = setup();
   assert.equal(s.type.id, 'devin');
-  assert.equal(s.type.timeoutMs, 95 * 60 * 1000);
+  assert.equal(s.type.timeoutMs, 30 * 60 * 1000);
   assert.equal(s.type.adopt({ workspace: '/old' }, s.type.defaults().config).cwd, '/old');
   assert.equal(s.type.importShared({ runtime: 'other', model: 'x' }), undefined);
   assert.equal(s.type.importShared({ runtime: 'devin', model: 'swe-2-high' }).model, 'swe-2-high');
