@@ -81,6 +81,9 @@ function setup(options = {}) {
                 return;
               }
               promptSeen++;
+              if (options.promptError && promptSeen === 1) {
+                process.receive({ id: msg.id, error: { message: options.promptError } }); return;
+              }
               if (options.wait && promptSeen === 1) { options.started?.(); return; }
               if (options.holdSteer && promptSeen > 1) { options.steered?.(msg); return; }
               for (const u of options.updates ?? [])
@@ -130,7 +133,7 @@ function setup(options = {}) {
 test('registers Devin and preserves imported model and instructions', () => {
   const s = setup();
   assert.equal(s.type.id, 'devin');
-  assert.ok(s.type.timeoutMs <= 30 * 60 * 1000);
+  assert.equal(s.type.timeoutMs, 95 * 60 * 1000);
   assert.equal(s.type.adopt({ workspace: '/old' }, s.type.defaults().config).cwd, '/old');
   assert.equal(s.type.importShared({ runtime: 'other', model: 'x' }), undefined);
   assert.equal(s.type.importShared({ runtime: 'devin', model: 'swe-2-high' }).model, 'swe-2-high');
@@ -885,4 +888,44 @@ test('without credentials the indicator degrades instead of breaking the toolbar
   assert.ok(toolbar.includes('Limites de uso'));
   assert.equal(s.hostRequests.length, 0);
   assert.ok(render(s.panel.component()).includes('Nenhum provider detectado'));
+});
+
+test('prompt timeout is a visible failure, never a silent cancellation', async () => {
+  let started; const ready = new Promise(r => started = r);
+  const s = setup({ wait: true, started }); const d = s.delivery();
+  d.config.promptTimeoutMs = 30;
+  await s.type.run(d);
+  await ready;
+  const outcome = await d.held[0];
+  assert.equal(outcome.ok, false);
+  assert.match(outcome.error, /Tempo esgotado: session\/prompt/);
+  assert.equal(outcome.stopped, undefined);
+  assert.equal(s.replies.length, 1);
+  assert.ok(s.replies[0].text.includes('falhou'));
+  assert.ok(s.replies[0].text.includes('Tempo esgotado'));
+  assert.ok(s.stats().killed >= 1);
+  assert.equal(s.stats().closed, 1);
+});
+
+test('voluntary stop stays a silent cancellation even with a short prompt timeout', async () => {
+  let started; const ready = new Promise(r => started = r);
+  const s = setup({ wait: true, started }); const d = s.delivery();
+  d.config.promptTimeoutMs = 30;
+  await s.type.run(d);
+  await ready;
+  await d.controller.stop();
+  const outcome = await d.held[0];
+  assert.equal(outcome.stopped, true);
+  assert.equal(s.replies.length, 0);
+});
+
+test('a session/prompt error response is a failure, not a cancellation', async () => {
+  const s = setup({ promptError: 'model unavailable' }); const d = s.delivery();
+  await s.type.run(d);
+  const outcome = await d.held[0];
+  assert.equal(outcome.ok, false);
+  assert.equal(outcome.stopped, undefined);
+  assert.match(outcome.error, /model unavailable/);
+  assert.equal(s.replies.length, 1);
+  assert.ok(s.replies[0].text.includes('falhou'));
 });

@@ -25,12 +25,19 @@ export function apply(ctx) {
   let disposed = false;
   let approvalId = 0;
   const emit = () => { for (const fn of listeners) fn(); };
+  // Turn ceiling for a single session/prompt: implementation work runs long,
+  // so the cap is generous; the host registration below leaves margin for
+  // setup and stats collection on top of it. Internal override only for tests.
+  const PROMPT_TIMEOUT_MS = 90 * 60 * 1000;
+  const HOST_TIMEOUT_MARGIN_MS = 5 * 60 * 1000;
   const config = (value = {}) => ({
     model: typeof value.model === "string" ? value.model : "",
     cwd: typeof value.cwd === "string" ? value.cwd : "~/.buzz",
     instructions: typeof value.instructions === "string" ? value.instructions : "",
     permissionMode: Object.hasOwn(permissionModes, value.permissionMode) ? value.permissionMode : "auto",
     busyMode: Object.hasOwn(busyModes, value.busyMode) ? value.busyMode : "queue",
+    promptTimeoutMs: Number.isFinite(value.promptTimeoutMs) && value.promptTimeoutMs > 0
+      ? value.promptTimeoutMs : PROMPT_TIMEOUT_MS,
   });
   async function catalog(cwdValue) {
     const cwd = await host.resolveDirectory(cwdValue);
@@ -1361,6 +1368,10 @@ export function apply(ctx) {
     const pending = new Map();
     const toolCalls = new Map();
     let sequence = 0, buffer = "", finalText = "", lastStep = "", outcome, failure, fatal;
+    // Internal failures (timeouts, broken transport) also abort the controller
+    // through stop(); this flag keeps them classified as failures instead of
+    // being mistaken for a voluntary cancellation, which stays silent.
+    let internalFailure = false;
     // Usage capture: the session id, its model in use, the latest context
     // window report, and /session-stats data collected after the turn.
     let acpSession, sessionModel = "", contextUse, promptUsage;
@@ -1429,13 +1440,13 @@ export function apply(ctx) {
     }
     function stdout(chunk) {
       buffer += chunk;
-      if (buffer.length > 4 * 1024 * 1024) { rejectAll(new Error("Mensagem ACP excedeu o limite.")); void stop(); return; }
+      if (buffer.length > 4 * 1024 * 1024) { internalFailure = true; rejectAll(new Error("Mensagem ACP excedeu o limite.")); void stop(); return; }
       let index;
       while ((index = buffer.indexOf("\n")) >= 0) {
         const line = buffer.slice(0, index); buffer = buffer.slice(index + 1);
         if (!line.trim()) continue;
-        try { void dispatch(JSON.parse(line)).catch(error => { rejectAll(error); void stop(); }); }
-        catch { rejectAll(new Error("Saída ACP inválida.")); void stop(); }
+        try { void dispatch(JSON.parse(line)).catch(error => { internalFailure = true; rejectAll(error); void stop(); }); }
+        catch { internalFailure = true; rejectAll(new Error("Saída ACP inválida.")); void stop(); }
       }
     }
     function request(method, params, timeout = 60000) {
@@ -1444,7 +1455,10 @@ export function apply(ctx) {
       const id = ++sequence;
       return new Promise((resolve, reject) => {
         const timer = setTimeout(() => {
-          pending.delete(id); reject(new Error(`Tempo esgotado: ${method}`)); void stop();
+          internalFailure = true;
+          pending.delete(id);
+          reject(new Error(`Tempo esgotado: ${method}${timeout >= 60000 ? ` (${Math.round(timeout / 60000)} min)` : ""}`));
+          void stop();
         }, timeout);
         pending.set(id, { resolve, reject, timer });
         write({ id, method, params }).catch(error => { clearTimeout(timer); pending.delete(id); reject(error); });
@@ -1472,7 +1486,7 @@ export function apply(ctx) {
       const detach = () => signal?.removeEventListener("abort", onAbort);
       const settle = (fn, value) => { if (pending.delete(id)) { clearTimeout(timer); detach(); fn(value); } };
       const onAbort = () => settle(reject, new Error("Turno interrompido."));
-      const timer = setTimeout(() => settle(reject, new Error("Tempo esgotado: session/prompt")), 29 * 60 * 1000);
+      const timer = setTimeout(() => settle(reject, new Error("Tempo esgotado: session/prompt")), cfg.promptTimeoutMs);
       signal?.addEventListener("abort", onAbort, { once: true });
       pending.set(id, { resolve: value => { detach(); resolve(value); },
         reject: error => { detach(); reject(error); }, timer });
@@ -1538,7 +1552,7 @@ export function apply(ctx) {
       let result;
       try {
         result = await request("session/prompt", { sessionId: acpSession.sessionId,
-          prompt: [{ type: "text", text: system + "\n\n" + prompt.text }] }, 29 * 60 * 1000);
+          prompt: [{ type: "text", text: system + "\n\n" + prompt.text }] }, cfg.promptTimeoutMs);
       } finally { handle.joinable = false; }
       promptUsage = result?.usage && typeof result.usage === "object" ? result.usage : undefined;
       controller.signal.throwIfAborted();
@@ -1548,7 +1562,7 @@ export function apply(ctx) {
       await statsDone;
       outcome = "done";
     } catch (error) {
-      outcome = controller.signal.aborted || delivery.signal.aborted || disposed ? "cancelled" : "failed";
+      outcome = !internalFailure && (controller.signal.aborted || delivery.signal.aborted || disposed) ? "cancelled" : "failed";
       failure = errorText(error);
       // A turn that already acknowledged its mention reports the failure in
       // the conversation; the run() return no longer reaches the host log.
@@ -1644,6 +1658,6 @@ export function apply(ctx) {
       { id: "activity", title: "Activity", role: "activity", component: Activity },
     ],
     protectionUnavailable: "O harness Devin não implementa a proteção nativa do Buzz.",
-    timeoutMs: 30 * 60 * 1000, run,
+    timeoutMs: PROMPT_TIMEOUT_MS + HOST_TIMEOUT_MARGIN_MS, run,
   });
 }
